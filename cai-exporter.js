@@ -113,11 +113,10 @@
 			file: "chai-export",
 			keep: "morse-export:chai-ai.com",
 			list: "messages",
-			// Its API is www's. Chai's app at app.chai-ai.com answers /api with the app's own page, and
-			// www's API takes that app's requests.
 			api: /^(www\.)?chai-ai\.com$/.test(location.hostname)
 				? ""
 				: "https://www.chai-ai.com",
+			signedOut: chaiSignedOut,
 			headers: bearer,
 			profile: "/api/auth/me",
 			// The session's token lasts an hour, and the page renews it.
@@ -414,6 +413,8 @@
 	 * since a message can quote what the site sent. */
 	const OURS =
 		/^(stopped|signed-out|refused|timeout|(Character\.AI|JanitorAI|Chai|Chub) answered \d{3})$/;
+	const TOLD = /"detail": ?"(Invalid token|Token expired|Not authenticated)"/;
+	const told = (p, r) => p === site.profile && [401, 403].includes(r.status);
 	const codeOf = (error) =>
 		String(
 			OURS.test(error?.message) ? error.message : (error?.name ?? "unknown"),
@@ -499,7 +500,7 @@
 						headers: site.headers(token),
 						...(body && { body: JSON.stringify(body) }),
 					},
-					(res) => (res.ok ? res.json() : undefined),
+					(res) => (res.ok ? res.json() : told(path, res) && res.text()),
 				));
 			} catch (error) {
 				if (error?.message === "stopped") throw error;
@@ -525,6 +526,7 @@
 				continue;
 			}
 			if (res.status === 401 || res.status === 403) {
+				report.refusal ??= TOLD.exec(json)?.[1];
 				if (site.renews) {
 					const renewed = await site.token();
 					if (renewed && renewed !== token) {
@@ -644,12 +646,9 @@
 		for (;;) {
 			if (stopped) throw new Error("stopped");
 			const { items: got, next } = await page(cursor);
-			const fresh = got.filter((x) => {
-				const k = key(x);
-				if (k === undefined || seen.has(k)) return false;
-				seen.add(k);
-				return true;
-			});
+			const fresh = got.filter(
+				(x) => key(x) !== undefined && !seen.has(key(x)) && seen.add(key(x)),
+			);
 			items.push(...fresh);
 			cursors.add(String(cursor));
 			if (next === undefined || next === null || !fresh.length) break;
@@ -712,13 +711,11 @@
 			const page = await api(
 				`/turns/${encodeURIComponent(chatId)}/${next ? `?next_token=${encodeURIComponent(next)}` : ""}`,
 			);
-			fresh = listOf(page?.turns).filter((t) => {
-				const id = t.turn_key?.turn_id;
-				if (id === undefined) return true;
-				if (seen.has(id)) return false;
-				seen.add(id);
-				return true;
-			});
+			fresh = listOf(page?.turns).filter(
+				(t) =>
+					t.turn_key?.turn_id === undefined ||
+					(!seen.has(t.turn_key.turn_id) && seen.add(t.turn_key.turn_id)),
+			);
 			pages.push(fresh);
 			onPage(fresh.length);
 			tokens.add(next);
@@ -1094,29 +1091,33 @@
 
 	/** The session's token, from Firebase's store in the page, or undefined. */
 	async function chaiToken() {
+		const got = (asked) =>
+			new Promise((done, fail) => {
+				asked.onsuccess = () => done(asked.result);
+				asked.onerror = () => fail(asked.error);
+			});
+		const store = "firebaseLocalStorage";
 		try {
-			const db = await new Promise((done, fail) => {
-				const opening = indexedDB.open("firebaseLocalStorageDb");
-				opening.onsuccess = () => done(opening.result);
-				opening.onerror = () => fail(opening.error);
-			});
-			const rows = await new Promise((done, fail) => {
-				const reading = db
-					.transaction("firebaseLocalStorage", "readonly")
-					.objectStore("firebaseLocalStorage")
-					.getAll();
-				reading.onsuccess = () => done(reading.result);
-				reading.onerror = () => fail(reading.error);
-			});
+			const db = await got(indexedDB.open("firebaseLocalStorageDb"));
+			const rows = await got(db.transaction(store).objectStore(store).getAll());
 			db.close?.();
-			const found = listOf(rows)
-				.map((row) => str(row.value?.stsTokenManager?.accessToken))
-				.find(Boolean);
-			if (found) report.token = "storage";
-			return found;
+			const kept = listOf(rows)
+				.map((row) => row.value?.stsTokenManager)
+				.find((tokens) => str(tokens?.accessToken));
+			if (kept) report.token = "storage";
+			report.expired = kept?.expirationTime <= Date.now() || undefined;
+			return str(kept?.accessToken);
 		} catch {
 			return undefined;
 		}
+	}
+	function chaiSignedOut() {
+		report.host = location.hostname;
+		if (report.expired)
+			return "Your Chai sign-in in this tab has expired. Reload chai-ai.com, sign in if it asks, then run the exporter again.";
+		return site.api
+			? "Chai refused this tab's sign-in from Chai's app. Open www.chai-ai.com in this tab, sign in there, then run the exporter again."
+			: "Chai refused this tab's sign-in. Reload the page and run the exporter again. If it still fails, choose Copy a report and send it with Morse's feedback, under Settings.";
 	}
 
 	async function readChai() {
@@ -1177,13 +1178,11 @@
 						}`,
 					);
 					head = head ?? got;
-					const fresh = listOf(got?.messages).filter((m) => {
-						const id = str(m.message_id);
-						if (!id) return true;
-						if (seen.has(id)) return false;
-						seen.add(id);
-						return true;
-					});
+					const fresh = listOf(got?.messages).filter(
+						(m) =>
+							!str(m.message_id) ||
+							(!seen.has(m.message_id) && seen.add(m.message_id)),
+					);
 					messages.push(...fresh);
 					onPage(fresh.length);
 					const next = got?.next_cursor;
@@ -1567,7 +1566,8 @@
 			if (anything() && !kept) return;
 			say(
 				error?.message === "signed-out"
-					? `${site.name} signed you out. Sign in again, then run the exporter again.`
+					? (site.signedOut?.() ??
+							`${site.name} signed you out. Sign in again, then run the exporter again.`)
 					: `Something went wrong reading ${site.name}.`,
 				kept
 					? "What was read so far is saved. Run the exporter again for the rest."
