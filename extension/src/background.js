@@ -4,6 +4,8 @@
 // page there when it asks, until the page has it. Chrome runs this as a service worker (worker.js) and Firefox as a background script,
 // and either may stop it between messages, so the file is kept in the extension's own IndexedDB,
 // never only in memory. The file never leaves the browser.
+// why: the copy on disk is sealed under a key in chrome.storage.session, which the browser keeps in
+// memory alone and drops when it closes, so the file can't be read from disk after that.
 (() => {
 	const CHARACTER_AI = "https://character.ai";
 	const MORSE = relay.morseOf(chrome.runtime.getManifest());
@@ -11,9 +13,11 @@
 	const WAIT_MS = 60 * 60 * 1000;
 	/** The largest file kept: as much as Morse's import reads from one. */
 	const LARGEST = 1024 ** 3;
+	// why: sealing a piece at a time keeps a 1 GiB file from being held twice over in memory.
+	const SEALED_PIECE = 4 * 1024 * 1024;
 
 	/** The file waiting for Morse, as it's kept. Only one waits: a newer one takes its place.
-	 * @typedef {{ id: string, name: string, partial: boolean, at: number, file: Blob }} Waiting */
+	 * @typedef {{ id: string, at: number, about: Blob, pieces: Blob[] }} Waiting */
 
 	/** @returns {Promise<IDBDatabase>} */
 	const database = () =>
@@ -44,11 +48,115 @@
 			db.close();
 		}
 	}
-	/** @param {Waiting} file */
-	const put = (file) =>
-		stored("readwrite", (files) => files.put(file, "waiting"));
-	/** @returns {Promise<Waiting | undefined>} */
-	const get = () => stored("readonly", (files) => files.get("waiting"));
+
+	const SESSION_KEY = "waiting";
+
+	/** @param {Uint8Array} bytes */
+	const base64 = (bytes) => btoa(String.fromCharCode(...bytes));
+	/** @param {string} text */
+	const unbase64 = (text) =>
+		Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+	/** @param {Uint8Array<ArrayBuffer>} raw */
+	const aesKey = (raw) =>
+		crypto.subtle.importKey("raw", raw, "AES-GCM", false, [
+			"encrypt",
+			"decrypt",
+		]);
+
+	// why: binding each piece to its file, index and count keeps pieces from being swapped, moved
+	// or dropped unseen.
+	/** @param {string} id @param {number} index @param {number} count */
+	const boundTo = (id, index, count) =>
+		new TextEncoder().encode(
+			`morse-extension-file-v1\0${id}\0${index}\0${count}`,
+		);
+
+	/** @param {CryptoKey} key @param {Uint8Array<ArrayBuffer>} additionalData @param {BufferSource} bytes */
+	async function seal(key, additionalData, bytes) {
+		const iv = crypto.getRandomValues(new Uint8Array(12));
+		const sealed = await crypto.subtle.encrypt(
+			{ name: "AES-GCM", iv, additionalData },
+			key,
+			bytes,
+		);
+		return new Blob([iv, sealed]);
+	}
+
+	/** @param {CryptoKey} key @param {Uint8Array<ArrayBuffer>} additionalData @param {Blob} piece */
+	async function unseal(key, additionalData, piece) {
+		const bytes = new Uint8Array(await piece.arrayBuffer());
+		return crypto.subtle.decrypt(
+			{ name: "AES-GCM", iv: bytes.subarray(0, 12), additionalData },
+			key,
+			bytes.subarray(12),
+		);
+	}
+
+	/** @param {{ id: string, name: string, partial: boolean, at: number, file: Blob }} file */
+	async function put({ id, name, partial, at, file }) {
+		const raw = crypto.getRandomValues(new Uint8Array(32));
+		const key = await aesKey(raw);
+		const count = Math.ceil(file.size / SEALED_PIECE);
+		const pieces = [];
+		for (let index = 0; index < count; index++) {
+			const piece = file.slice(
+				index * SEALED_PIECE,
+				(index + 1) * SEALED_PIECE,
+			);
+			pieces.push(
+				await seal(key, boundTo(id, index, count), await piece.arrayBuffer()),
+			);
+		}
+		const about = await seal(
+			key,
+			boundTo(id, -1, count),
+			new TextEncoder().encode(JSON.stringify({ name, partial })),
+		);
+		await chrome.storage.session.set({
+			[SESSION_KEY]: { id, key: base64(raw) },
+		});
+		raw.fill(0);
+		/** @type {Waiting} */
+		const waiting = { id, at, about, pieces };
+		await stored("readwrite", (files) => files.put(waiting, "waiting"));
+	}
+
+	/** @returns {Promise<{ id: string, name: string, partial: boolean, at: number, file: Blob } | undefined>} */
+	async function get() {
+		/** @type {Waiting | undefined} */
+		const waiting = await stored("readonly", (files) => files.get("waiting"));
+		if (!waiting) return undefined;
+		const kept = /** @type {{ id?: unknown, key?: unknown } | undefined} */ (
+			(await chrome.storage.session.get(SESSION_KEY))[SESSION_KEY]
+		);
+		if (
+			kept?.id !== waiting.id ||
+			typeof kept.key !== "string" ||
+			!Array.isArray(waiting.pieces)
+		) {
+			await removeIf((other) => other.id === waiting.id);
+			return undefined;
+		}
+		const key = await aesKey(unbase64(kept.key));
+		const count = waiting.pieces.length;
+		const about = JSON.parse(
+			new TextDecoder().decode(
+				await unseal(key, boundTo(waiting.id, -1, count), waiting.about),
+			),
+		);
+		const opened = [];
+		for (const [index, piece] of waiting.pieces.entries())
+			opened.push(await unseal(key, boundTo(waiting.id, index, count), piece));
+		return {
+			id: waiting.id,
+			name: String(about.name),
+			partial: about.partial === true,
+			at: waiting.at,
+			file: new Blob(opened),
+		};
+	}
+
 	/** Lets the file waiting go where `which` says, read and let go in one transaction, so a file
 	 * kept meanwhile never goes in its place.
 	 * @param {(waiting: Waiting) => boolean} which */
@@ -60,13 +168,17 @@
 			};
 			return asked;
 		});
-	/** @param {Waiting} waiting */
+	/** @param {{ at: number }} waiting */
 	const stale = (waiting) => Date.now() - waiting.at > WAIT_MS;
+
+	// why: versions before sealing kept the file unsealed, and that copy must not outlive the update.
+	/** @param {Waiting} waiting */
+	const overdue = (waiting) => stale(waiting) || !Array.isArray(waiting.pieces);
 
 	// A file Morse didn't take in time goes whenever the background starts: on the next message, and
 	// as the browser starts, if not sooner.
-	void removeIf(stale);
-	chrome.runtime.onStartup.addListener(() => void removeIf(stale));
+	void removeIf(overdue);
+	chrome.runtime.onStartup.addListener(() => void removeIf(overdue));
 
 	/**
 	 * Keeps the file Open in Morse sends on `port`, then opens Morse's Characters, asking for the

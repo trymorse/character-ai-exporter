@@ -63,7 +63,8 @@ export function manifest(browser, origin) {
 		homepage_url: `${new URL(origin).origin}/`,
 		icons: Object.fromEntries(ICONS.map((size) => [size, `icons/icon-${size}.png`])),
 		// To run the exporter in character.ai's page, when Save for Morse is clicked.
-		permissions: ["scripting"],
+		// why: "storage" grants chrome.storage.session, where the waiting file's key lives in memory.
+		permissions: ["scripting", "storage"],
 		host_permissions: [CHARACTER_AI, morse],
 		background: browser === "chrome" ? { service_worker: "worker.js" } : { scripts: ["relay.js", "background.js"] },
 		content_scripts: [
