@@ -60,8 +60,8 @@ This writes `dist-extension/`, with a folder to load unpacked and a zip for each
 
 | Zip | SHA-256 |
 | --- | --- |
-| `move-to-morse-1.0.0-chrome.zip` | `9df674782e19b50333f7333a2f9d080e382350e0b8df69dd3cc5d89494cc9eae` |
-| `move-to-morse-1.0.0-firefox.zip` | `f84816b850fed26cc5589fbfc27432c1174a1b0bd1d7896953dc83ee704bbc86` |
+| `move-to-morse-1.0.0-chrome.zip` | `122c990ee24077171ac09c293c77398ee75fc628f895b96fc385666fc98c6aa5` |
+| `move-to-morse-1.0.0-firefox.zip` | `c70d8e8f2f59c610346dbd3535f09b2ce4c66921e811c10b140b3f1501b8e194` |
 
 ## License
 

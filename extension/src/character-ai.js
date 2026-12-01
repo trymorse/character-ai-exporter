@@ -101,8 +101,8 @@
 		 * its spine stands off the star's upright middle line; and how far it's slid along it. */
 		const [reach, gap, slide] = [10, 0.8, 2];
 		const halves = [
-			{ side: -1, stops: ["#6891db", "#2d4b83", "#142546"] },
-			{ side: 1, stops: ["#c5d8f9", "#80a5e7", "#527bc3"] },
+			{ side: -1, stops: ["#1a1d23", "#1a1d23", "#1a1d23"] },
+			{ side: 1, stops: ["#1a1d23", "#1a1d23", "#1a1d23"] },
 		].map(({ side, stops }) => {
 			const [x, y] = [side * gap, side * slide];
 			const half = reach / 2;
