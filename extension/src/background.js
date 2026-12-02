@@ -222,11 +222,16 @@
 				port.postMessage({ type: "none" });
 				return;
 			}
-			await relay.send(port, waiting.file, {
-				id: waiting.id,
-				name: waiting.name,
-				partial: waiting.partial,
-			});
+			await relay.sendAll(port, [
+				{
+					file: waiting.file,
+					about: {
+						id: waiting.id,
+						name: waiting.name,
+						partial: waiting.partial,
+					},
+				},
+			]);
 		} catch {
 			// The page went before it had it: the file waits for the next.
 		}

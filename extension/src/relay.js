@@ -146,6 +146,53 @@ const relay = (() => {
 		});
 	}
 
+	/**
+	 * @param {chrome.runtime.Port} port
+	 * @param {{ file: Blob, about: Record<string, unknown> }[]} files
+	 * @returns {Promise<void>}
+	 */
+	async function sendAll(port, files) {
+		for (const { file, about } of files) {
+			await send(port, file, about);
+			await new Promise((done, fail) => {
+				/** @param {unknown} message */
+				const asked = (message) => {
+					if (!isMessage(message) || message.type !== "more") return;
+					stop();
+					done(undefined);
+				};
+				const gone = () => {
+					stop();
+					fail(new Error("The port closed before the files were sent"));
+				};
+				const stop = () => {
+					port.onMessage.removeListener(asked);
+					port.onDisconnect.removeListener(gone);
+				};
+				port.onMessage.addListener(asked);
+				port.onDisconnect.addListener(gone);
+			});
+		}
+		port.postMessage({ type: "none" });
+	}
+
+	/**
+	 * @param {chrome.runtime.Port} port
+	 * @param {number} [largest]
+	 * @param {number} [most]
+	 * @returns {Promise<{ about: Record<string, unknown>, file: Blob }[]>}
+	 */
+	async function receiveAll(port, largest, most = 100) {
+		const all = [];
+		for (;;) {
+			const one = await receive(port, largest);
+			if (!one) return all;
+			if (all.length >= most) throw new Error("More files than are taken");
+			all.push(one);
+			port.postMessage({ type: "more" });
+		}
+	}
+
 	/** Whether `value` is a message: an object with a type.
 	 * @param {unknown} value
 	 * @returns {value is { type: unknown } & Record<string, unknown>} */
@@ -190,5 +237,5 @@ const relay = (() => {
 		}
 	};
 
-	return { PIECE, send, receive, posted, morseOf, from };
+	return { PIECE, send, receive, sendAll, receiveAll, posted, morseOf, from };
 })();

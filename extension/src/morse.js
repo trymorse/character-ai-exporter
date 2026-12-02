@@ -1,10 +1,3 @@
-// Morse's extension on Morse: hands the page the file the exporter saved on character.ai, which the
-// background has kept since Open in Morse. Morse, opened asking for the Import dialog
-// (`?import=extension`), posts `morse-import-ready` once it can take a file (signed in, with importing on: src/lib/characters/import/extension.ts names the
-// messages), and only then is the file asked of the background, once: the other pages of Morse,
-// which never ask, never hold it. This answers each ask with the file until the page posts that it
-// has it: so a page that asks only once the user has signed in still gets it. The background then
-// lets the file go. A page that never asks leaves the file to the download.
 (() => {
 	/** How long a page has to ask, and to take the file. */
 	const WAIT_MS = 30 * 60 * 1000;
@@ -14,16 +7,16 @@
 
 	/** What hands the page the file waiting, asked of the background the first time the page asks:
 	 * nothing when no file waits, or it couldn't be had.
-	 * @type {Promise<{ type: string, id: string, name: string, file: File } | undefined> | undefined} */
+	 * @type {Promise<{ type: string, id: string, files: File[] } | undefined> | undefined} */
 	let handing;
 
 	/** The message that hands the page the file the background has waiting, if one does. */
 	function take() {
 		const port = chrome.runtime.connect({ name: "take" });
-		return relay.receive(port).then(
+		return relay.receiveAll(port).then(
 			(waiting) => {
 				port.disconnect();
-				return waiting ? handed(waiting.about, waiting.file) : undefined;
+				return handed(waiting);
 			},
 			() => {
 				port.disconnect();
@@ -32,19 +25,16 @@
 		);
 	}
 
-	/**
-	 * The message that hands the page `file`, as `about` names it.
-	 * @param {Record<string, unknown>} about
-	 * @param {Blob} file
-	 */
-	function handed({ id, name }, file) {
-		if (typeof id !== "string" || typeof name !== "string") return undefined;
-		return {
-			type: "morse-import-file",
-			id,
-			name,
-			file: new File([file], name, { type: "application/json" }),
-		};
+	/** @param {{ about: Record<string, unknown>, file: Blob }[]} waiting */
+	function handed(waiting) {
+		const id = waiting[0]?.about.id;
+		if (typeof id !== "string" || !id) return undefined;
+		const files = [];
+		for (const { about, file } of waiting) {
+			if (about.id !== id || typeof about.name !== "string") return undefined;
+			files.push(new File([file], about.name, { type: "application/json" }));
+		}
+		return { type: "morse-import-file", id, files };
 	}
 
 	/** @param {MessageEvent} event */

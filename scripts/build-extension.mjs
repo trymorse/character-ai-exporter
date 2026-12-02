@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// Builds Morse's browser extension (extension/) for Chrome and for Firefox: for each, a folder to
-// load unpacked and a zip to upload to its store, under dist-extension/. The scripts go in as they
-// are written, beside Morse's exporter (cai-exporter.js, the same file https://trymorse.ai serves),
-// so a store's reviewer reads the code this repository holds, with nothing generated but the
-// manifest, made here for each browser and for the Morse the build opens. It runs in Morse's own
-// repository and, as it is, in the exporter's public one, where cai-exporter.js is at the top.
-//
-// Usage: node scripts/build-extension.mjs [--dev | --origin <url>] [--out <dir>]
-//
-//   (none)          production, https://trymorse.ai: the build the stores get
-//   --dev           Morse's dev server, http://localhost:3000
-//   --origin <url>  any other Morse
-//   --out <dir>     where the builds go, dist-extension/ unless given
-//
-// The zips come out the same for the same files: entries in order, each dated 1980-01-01.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -154,6 +139,145 @@ export function filesOf(browser, origin, root) {
 	return files;
 }
 
+export const EXPORTER_VERSION = "1.0.0";
+
+export const EXPORTER_FIREFOX_ID = "chat-exporter@trymorse.ai";
+
+export const EXPORTER_STORES = {
+	chrome: { browser: "chrome", source: "ext-exp-cws" },
+	edge: { browser: "chrome", source: "ext-exp-edge" },
+	firefox: { browser: "firefox", source: "ext-exp-amo" },
+};
+
+const EXPORTER_SCRIPTS = {
+	chrome: ["relay.js", "exporter-background.js", "exporter-worker.js", "exporter-site.js", "exporter-elsewhere.js", "morse.js"],
+	firefox: ["relay.js", "exporter-background.js", "exporter-site.js", "exporter-elsewhere.js", "morse.js"],
+};
+
+const EXPORTERS = {
+	"chatgpt-exporter.js": "src/lib/characters/import/chatgpt-exporter/chatgpt-exporter.js",
+	"claude-exporter.js": "src/lib/characters/import/claude-exporter/claude-exporter.js",
+};
+
+/**
+ * @param {string} root
+ * @param {keyof typeof EXPORTERS} name
+ */
+const chatExporterIn = (root, name) => {
+	const app = join(root, EXPORTERS[name]);
+	return existsSync(app) ? app : join(root, name);
+};
+
+/**
+ * @param {keyof typeof EXPORTER_STORES} store
+ * @param {string} origin
+ */
+export function exporterManifest(store, origin) {
+	const { browser, source } = EXPORTER_STORES[store];
+	const icons = Object.fromEntries(ICONS.map((size) => [size, `icons/icon-${size}.png`]));
+	return {
+		manifest_version: 3,
+		name: "Morse Chat Exporter",
+		version: EXPORTER_VERSION,
+		description:
+			"Export your ChatGPT and Claude chats, files, and memory to your device, then open them in Morse, the private, uncensored AI chat.",
+		homepage_url: `${new URL(origin).origin}/?src=${source}`,
+		icons,
+		action: { default_title: "Save your chats for Morse", default_icon: icons },
+		// why: `activeTab` lends the extension the one tab the star is clicked on, until it goes to
+		// another page, so it has no standing access to chatgpt.com, claude.ai, or any site.
+		permissions: ["activeTab", "scripting"],
+		host_permissions: [pagesOf(origin, browser)],
+		background:
+			browser === "chrome"
+				? { service_worker: "exporter-worker.js" }
+				: { scripts: ["relay.js", "exporter-background.js"] },
+		content_scripts: [{ matches: [pagesOf(origin, browser)], js: ["relay.js", "morse.js"], run_at: "document_start" }],
+		...(browser === "chrome"
+			? { minimum_chrome_version: "102" }
+			: {
+					browser_specific_settings: {
+						gecko: {
+							id: EXPORTER_FIREFOX_ID,
+							strict_min_version: "140.0",
+							data_collection_permissions: { required: ["none"] },
+						},
+					},
+				}),
+	};
+}
+
+/**
+ * @param {keyof typeof EXPORTER_STORES} store
+ * @param {string} origin
+ * @param {string} root
+ */
+export function exporterFilesOf(store, origin, root) {
+	const { browser } = EXPORTER_STORES[store];
+	/** @type {[string, Uint8Array][]} */
+	const files = [["manifest.json", Buffer.from(`${JSON.stringify(exporterManifest(store, origin), null, 2)}\n`)]];
+	for (const script of EXPORTER_SCRIPTS[browser]) files.push([script, readFileSync(join(root, "extension/src", script))]);
+	for (const name of /** @type {(keyof typeof EXPORTERS)[]} */ (Object.keys(EXPORTERS)))
+		files.push([name, readFileSync(chatExporterIn(root, name))]);
+	for (const size of ICONS)
+		files.push([`icons/icon-${size}.png`, readFileSync(join(root, `extension/exporter-icons/icon-${size}.png`))]);
+	return files;
+}
+
+const SOURCE_README = `# Morse Chat Exporter: source
+
+The extension is these files as they are written: nothing is bundled, minified, or generated but
+manifest.json, which scripts/build-extension.mjs writes for each store.
+
+To build it again, with Node 24.2 or later and nothing to install:
+
+    node scripts/build-extension.mjs --exporter
+
+The builds are written to dist-extension/: a folder and a zip for each store
+(chrome, edge, firefox). The zips come out the same, byte for byte, for the same files.
+
+- extension/src/: the extension's scripts.
+- extension/exporter-icons/: its icons.
+- src/lib/characters/import/chatgpt-exporter/chatgpt-exporter.js and
+  src/lib/characters/import/claude-exporter/claude-exporter.js: the exporters it runs, the same
+  files https://trymorse.ai/chatgpt-exporter.js and https://trymorse.ai/claude-exporter.js serve.
+`;
+
+/** @param {string} root */
+export function exporterSourceOf(root) {
+	const scripts = [...new Set([...EXPORTER_SCRIPTS.chrome, ...EXPORTER_SCRIPTS.firefox])].sort();
+	/** @type {[string, Uint8Array][]} */
+	const files = [["README.md", Buffer.from(SOURCE_README)]];
+	files.push(["scripts/build-extension.mjs", readFileSync(join(root, "scripts/build-extension.mjs"))]);
+	for (const script of scripts) files.push([`extension/src/${script}`, readFileSync(join(root, "extension/src", script))]);
+	for (const size of ICONS)
+		files.push([`extension/exporter-icons/icon-${size}.png`, readFileSync(join(root, `extension/exporter-icons/icon-${size}.png`))]);
+	for (const path of Object.values(EXPORTERS)) files.push([path, readFileSync(join(root, path))]);
+	return files;
+}
+
+/** @param {{ origin: string, out: string, root?: string }} build */
+export function buildExporter({ origin, out, root = join(import.meta.dirname, "..") }) {
+	const made = [];
+	for (const store of /** @type {(keyof typeof EXPORTER_STORES)[]} */ (Object.keys(EXPORTER_STORES))) {
+		const folder = join(out, `chat-exporter-${store}`);
+		const archive = join(out, `morse-chat-exporter-${EXPORTER_VERSION}-${store}.zip`);
+		rmSync(folder, { recursive: true, force: true });
+		const files = exporterFilesOf(store, origin, root);
+		for (const [path, data] of files) {
+			mkdirSync(dirname(join(folder, path)), { recursive: true });
+			writeFileSync(join(folder, path), data);
+		}
+		mkdirSync(out, { recursive: true });
+		writeFileSync(archive, zip(files));
+		made.push({ browser: store, folder, archive });
+	}
+	const source = join(out, `morse-chat-exporter-${EXPORTER_VERSION}-source.zip`);
+	writeFileSync(source, zip(exporterSourceOf(root)));
+	made.push({ browser: "source", folder: undefined, archive: source });
+	return made;
+}
+
 /** Builds both browsers' extensions for `origin` into `out`, replacing what an earlier build put
  * there, and gives what it made.
  * @param {{ origin: string, out: string, root?: string }} build */
@@ -187,8 +311,10 @@ function main(args) {
 	if (asked.length > 1) throw new Error("Give one of --dev and --origin");
 	const origin = new URL(asked[0] ?? ORIGINS.production).origin;
 	const out = value("--out") ?? "dist-extension";
-	for (const { browser, folder, archive } of build({ origin, out })) console.log(`${browser}: ${folder}/ and ${archive}`);
-	console.log(`Morse at ${origin}, version ${VERSION}`);
+	const exporter = args.includes("--exporter");
+	for (const { browser, folder, archive } of (exporter ? buildExporter : build)({ origin, out }))
+		console.log(folder ? `${browser}: ${folder}/ and ${archive}` : `${browser}: ${archive}`);
+	console.log(`Morse at ${origin}, version ${exporter ? EXPORTER_VERSION : VERSION}`);
 }
 
 /** Why `version` can't run this script, or "" when it can. `hasMain` is whether that Node provides
