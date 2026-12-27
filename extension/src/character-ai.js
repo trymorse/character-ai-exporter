@@ -92,10 +92,8 @@
 	});
 	hide.addEventListener("click", () => host.remove());
 
-	/** Morse's mark, as public/brand/mark.svg draws it (extension/test/character-ai.test.ts holds
-	 * the two together): a four-pointed star cut down its middle, its two halves slid apart, the
-	 * left one up in navy and the right one down in cornflower. Each half is filled with a
-	 * radial gradient, brightest a little out from its spine and deepest at its points. */
+	/** why: public/brand/mark.svg draws this mark too; extension/test/cai-handoff.test.ts holds the two
+	 * together. */
 	function mark() {
 		/** How far each half's points reach from the middle of its straight side, its spine; how far
 		 * its spine stands off the star's upright middle line; and how far it's slid along it. */

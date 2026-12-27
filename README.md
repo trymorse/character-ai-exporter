@@ -27,6 +27,7 @@ https://github.com/user-attachments/assets/b2e2bf49-5ece-4322-bebb-4e77c1becb4d
 - It talks to nothing but Character.AI: character.ai's own pages for your session, `neo.character.ai` for your data, and `characterai.io` for pictures. Run on another site it reads, it talks only to that site. The file is built in your browser and saved as a download. Nothing is sent to Morse.
 - It asks one thing at a time, a quarter second apart, and rests for ten seconds whenever Character.AI asks it to, so a long history doesn't load the site.
 - Stop saves what's done so far, and the next run in the same browser picks up where it left off.
+- If the site keeps failing on one chat, the exporter goes past it, says so, and asks for it again the next time.
 - If something goes wrong, or something's missing from the file, Copy a report puts a report on your clipboard for you to send us. It lists which kinds of requests were made and how they were answered, never a message, a name, an id, or a picture.
 
 ## What the extension does
@@ -60,8 +61,8 @@ This writes `dist-extension/`, with a folder to load unpacked and a zip for each
 
 | Zip | SHA-256 |
 | --- | --- |
-| `move-to-morse-1.0.0-chrome.zip` | `758a1791530a6e81e740e661ee1b7793c46a21906a122b417261947f5579262d` |
-| `move-to-morse-1.0.0-firefox.zip` | `053fd292b6f56f49128858e47d618bcab6830ac680a651a4bc584fd8421a48b7` |
+| `move-to-morse-1.0.0-chrome.zip` | `84cdfcd970b6d6ba6c1f2a54ef6910516cc87115af97fcf941216815e94b2033` |
+| `move-to-morse-1.0.0-firefox.zip` | `0c2653b4d126f91071110c19b8ddebc4e28b28da69e60b6e87fa0552d6b4ffa3` |
 
 ## License
 

@@ -363,6 +363,7 @@
 			characters: 0,
 			chats: 0,
 			chatsRefused: 0,
+			chatsFailed: 0,
 			turns: 0,
 			pictures: 0,
 			picturesMissing: 0,
@@ -575,6 +576,18 @@
 		asked.catch((error) => {
 			if (error?.message === "refused") return null;
 			throw error;
+		});
+
+	// why: Character.AI can answer 5xx for one chat for good while the rest load, so a profile that
+	// still loads says only this chat is broken; the next run asks for it again.
+	const chatFrom = (asked) =>
+		asked.catch(async (error) => {
+			if (/ answered 5\d\d$/.test(error?.message)) {
+				await api(site.profile);
+				report.counts.chatsFailed++;
+				out.partial = true;
+			} else if (error?.message !== "refused") throw error;
+			else report.counts.chatsRefused++;
 		});
 
 	/** A picture at `url` as a data URL, or undefined if it can't be had. Its server asking for a
@@ -830,24 +843,16 @@
 			out.characters.push(entry);
 			for (const [j, c] of chats.entries()) {
 				if (stopped) break;
-				const progress = () =>
+				const read = (count) => {
+					messages += count;
 					say(
 						`${nameOf(character) ?? "A character"}: chat ${j + 1} of ${chats.length}`,
 						`Character ${i + 1} of ${ids.length}. ${n(messages)} ${messages === 1 ? "message" : "messages"} so far.`,
 					);
-				progress();
-				let turns;
-				try {
-					turns = await turnsOf(c.chat_id, (count) => {
-						messages += count;
-						progress();
-					});
-				} catch (error) {
-					// A chat Character.AI won't give, with the session still good, is left out.
-					if (error?.message !== "refused") throw error;
-					report.counts.chatsRefused++;
-					continue;
-				}
+				};
+				read(0);
+				const turns = await chatFrom(turnsOf(c.chat_id, read));
+				if (turns === undefined) continue;
 				if (!turns) break;
 				if (!nameOf(character)) {
 					const author = turns
@@ -913,24 +918,16 @@
 			out.characters.push(entry);
 			for (const [j, c] of chats.entries()) {
 				if (stopped) break;
-				const progress = () =>
+				const onPage = (count) => {
+					messages += count;
 					say(
 						`${listed.name ?? "A character"}: chat ${j + 1} of ${chats.length}`,
 						`Character ${i + 1} of ${characters.length}. ${n(messages)} ${messages === 1 ? "message" : "messages"} so far.`,
 					);
-				progress();
-				let read;
-				try {
-					read = await chat(c, listed, (count) => {
-						messages += count;
-						progress();
-					});
-				} catch (error) {
-					// A chat the site won't give, with the session still good, is left out.
-					if (error?.message !== "refused") throw error;
-					report.counts.chatsRefused++;
-					continue;
-				}
+				};
+				onPage(0);
+				const read = await chatFrom(chat(c, listed, onPage));
+				if (read === undefined) continue;
 				if (!read) break;
 				entry.chats.push({
 					id: c.id,
@@ -1503,7 +1500,10 @@
 		}
 		await site.read();
 		if (!stopped) {
-			if (save()) say("Done. Your file is downloading.", summary());
+			const done = out.partial
+				? `${site.name} couldn't send ${n(report.counts.chatsFailed)} of your chats.`
+				: "Done. Your file is downloading.";
+			if (save()) say(done, summary());
 			return;
 		}
 		out.partial = true;
